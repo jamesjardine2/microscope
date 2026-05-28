@@ -1,0 +1,603 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Microscope Viewer</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --bg: #0a0c0f;
+    --panel: rgba(18, 22, 28, 0.82);
+    --panel-solid: #12161c;
+    --line: rgba(120, 200, 255, 0.14);
+    --ink: #e7eef5;
+    --dim: #7d8a99;
+    --accent: #35d6c4;
+    --accent-warn: #ffb347;
+    --radius: 12px;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; }
+  body {
+    background: var(--bg);
+    color: var(--ink);
+    font-family: 'IBM Plex Sans', system-ui, sans-serif;
+    overflow: hidden;
+    user-select: none;
+  }
+
+  /* Stage holds the video, fills the viewport */
+  #stage {
+    position: fixed;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background:
+      radial-gradient(circle at 50% 40%, #11161d 0%, #06080b 70%);
+    overflow: hidden;
+    cursor: default;
+  }
+  #stage.hide-cursor { cursor: none; }
+
+  #video {
+    max-width: 100%;
+    max-height: 100%;
+    display: block;
+    transition: transform 0.12s ease-out;
+    will-change: transform;
+    background: #000;
+  }
+  #video.grabbing { cursor: grabbing; }
+
+  /* Crosshair / grid overlay */
+  #overlay {
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    display: none;
+  }
+  #overlay.on { display: block; }
+  #overlay .line { position: absolute; background: rgba(53, 214, 196, 0.4); }
+  #overlay .h { left: 0; right: 0; height: 1px; }
+  #overlay .v { top: 0; bottom: 0; width: 1px; }
+  #overlay .ch-h { top: 50%; }
+  #overlay .ch-v { left: 50%; }
+
+  /* Empty / error state */
+  #placeholder {
+    position: fixed;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 14px;
+    text-align: center;
+    padding: 40px;
+    color: var(--dim);
+  }
+  #placeholder h1 {
+    font-family: 'IBM Plex Mono', monospace;
+    font-weight: 500;
+    font-size: 15px;
+    letter-spacing: 0.18em;
+    text-transform: uppercase;
+    color: var(--accent);
+  }
+  #placeholder p { max-width: 460px; line-height: 1.55; font-size: 14px; }
+  #placeholder .btn-start {
+    margin-top: 6px;
+    padding: 12px 22px;
+    font-family: 'IBM Plex Mono', monospace;
+    font-size: 13px;
+    letter-spacing: 0.1em;
+    color: #06080b;
+    background: var(--accent);
+    border: none;
+    border-radius: 999px;
+    cursor: pointer;
+    text-transform: uppercase;
+    font-weight: 600;
+  }
+  #placeholder .err { color: var(--accent-warn); }
+
+  /* Top status bar */
+  #topbar {
+    position: fixed;
+    top: 0; left: 0; right: 0;
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    padding: 10px 16px;
+    font-family: 'IBM Plex Mono', monospace;
+    font-size: 12px;
+    color: var(--dim);
+    background: linear-gradient(to bottom, rgba(6,8,11,0.85), rgba(6,8,11,0));
+    z-index: 10;
+    transition: opacity 0.35s ease, transform 0.35s ease;
+  }
+  #topbar .dot {
+    width: 8px; height: 8px; border-radius: 50%;
+    background: var(--accent);
+    box-shadow: 0 0 8px var(--accent);
+    flex: none;
+  }
+  #topbar .dot.off { background: var(--dim); box-shadow: none; }
+  #topbar .res { color: var(--ink); }
+  #topbar .spacer { flex: 1; }
+
+  /* Bottom control dock */
+  #dock {
+    position: fixed;
+    left: 50%;
+    bottom: 18px;
+    transform: translateX(-50%);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 8px;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 16px;
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    box-shadow: 0 10px 40px rgba(0,0,0,0.5);
+    z-index: 10;
+    transition: opacity 0.35s ease, transform 0.35s ease;
+    max-width: calc(100vw - 24px);
+    flex-wrap: wrap;
+    justify-content: center;
+  }
+
+  .ctrl {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 3px;
+    background: transparent;
+    border: none;
+    color: var(--ink);
+    font-family: 'IBM Plex Sans', sans-serif;
+    font-size: 10px;
+    letter-spacing: 0.04em;
+    padding: 8px 10px;
+    border-radius: 10px;
+    cursor: pointer;
+    min-width: 52px;
+    transition: background 0.15s ease, color 0.15s ease;
+  }
+  .ctrl:hover { background: rgba(255,255,255,0.06); }
+  .ctrl.active { color: var(--accent); }
+  .ctrl.active svg { stroke: var(--accent); }
+  .ctrl svg { width: 20px; height: 20px; stroke: var(--ink); stroke-width: 1.7; fill: none; stroke-linecap: round; stroke-linejoin: round; }
+  .ctrl:disabled { opacity: 0.35; cursor: default; }
+
+  .divider { width: 1px; align-self: stretch; background: var(--line); margin: 4px 2px; }
+
+  select {
+    background: var(--panel-solid);
+    color: var(--ink);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    font-family: 'IBM Plex Mono', monospace;
+    font-size: 12px;
+    padding: 9px 12px;
+    max-width: 220px;
+    cursor: pointer;
+    outline: none;
+  }
+
+  /* Zoom slider group */
+  .zoomgroup {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 4px 10px;
+    min-width: 110px;
+  }
+  .zoomgroup label {
+    font-family: 'IBM Plex Mono', monospace;
+    font-size: 10px;
+    color: var(--dim);
+    display: flex;
+    justify-content: space-between;
+    letter-spacing: 0.05em;
+  }
+  .zoomgroup .val { color: var(--accent); }
+  input[type=range] {
+    -webkit-appearance: none;
+    appearance: none;
+    height: 4px;
+    border-radius: 2px;
+    background: rgba(255,255,255,0.15);
+    outline: none;
+  }
+  input[type=range]::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    width: 14px; height: 14px;
+    border-radius: 50%;
+    background: var(--accent);
+    cursor: pointer;
+    box-shadow: 0 0 6px rgba(53,214,196,0.6);
+  }
+
+  /* Hidden state for auto-hide */
+  body.idle #topbar { opacity: 0; transform: translateY(-8px); }
+  body.idle #dock { opacity: 0; transform: translate(-50%, 14px); }
+
+  /* Flash on capture */
+  #flash {
+    position: fixed; inset: 0;
+    background: #fff;
+    opacity: 0;
+    pointer-events: none;
+    z-index: 50;
+  }
+  #flash.go { animation: flash 0.4s ease-out; }
+  @keyframes flash { 0% { opacity: 0.85; } 100% { opacity: 0; } }
+
+  @media (max-width: 560px) {
+    .ctrl span { display: none; }
+    select { max-width: 140px; }
+  }
+</style>
+</head>
+<body>
+
+<div id="stage">
+  <video id="video" autoplay playsinline muted></video>
+  <div id="overlay">
+    <div class="line h ch-h"></div>
+    <div class="line v ch-v"></div>
+    <div class="line h" style="top:25%"></div>
+    <div class="line h" style="top:75%"></div>
+    <div class="line v" style="left:25%"></div>
+    <div class="line v" style="left:75%"></div>
+  </div>
+</div>
+
+<div id="placeholder">
+  <h1>Microscope Viewer</h1>
+  <p>Click below and pick your microscope camera. Your browser will ask for permission to use the camera.</p>
+  <button class="btn-start" id="startBtn">Connect camera</button>
+  <p id="errMsg" class="err" style="display:none"></p>
+</div>
+
+<div id="topbar">
+  <span class="dot off" id="liveDot"></span>
+  <span id="statusText">No camera</span>
+  <span class="res" id="resText"></span>
+  <span class="spacer"></span>
+  <span id="hint">move mouse to show controls</span>
+</div>
+
+<canvas id="canvas" style="display:none"></canvas>
+<div id="flash"></div>
+
+<div id="dock">
+  <select id="deviceSelect" title="Camera source"></select>
+
+  <div class="divider"></div>
+
+  <div class="zoomgroup">
+    <label>Zoom <span class="val" id="zoomVal">1.0x</span></label>
+    <input type="range" id="zoom" min="1" max="6" step="0.1" value="1">
+  </div>
+
+  <div class="divider"></div>
+
+  <button class="ctrl" id="freezeBtn" title="Freeze frame (space)">
+    <svg viewBox="0 0 24 24"><rect x="6" y="5" width="4" height="14"/><rect x="14" y="5" width="4" height="14"/></svg>
+    <span>Freeze</span>
+  </button>
+
+  <button class="ctrl" id="mirrorBtn" title="Mirror horizontally">
+    <svg viewBox="0 0 24 24"><path d="M12 3v18"/><path d="M5 8l-3 4 3 4"/><path d="M19 8l3 4-3 4"/></svg>
+    <span>Mirror</span>
+  </button>
+
+  <button class="ctrl" id="flipBtn" title="Flip vertically">
+    <svg viewBox="0 0 24 24"><path d="M3 12h18"/><path d="M8 5L12 2l4 3"/><path d="M8 19l4 3 4-3"/></svg>
+    <span>Flip</span>
+  </button>
+
+  <button class="ctrl" id="rotateBtn" title="Rotate 90°">
+    <svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 3v5h-5"/></svg>
+    <span>Rotate</span>
+  </button>
+
+  <button class="ctrl" id="gridBtn" title="Crosshair / grid overlay">
+    <svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="1"/><path d="M3 9h18M3 15h18M9 3v18M15 3v18"/></svg>
+    <span>Grid</span>
+  </button>
+
+  <div class="divider"></div>
+
+  <button class="ctrl" id="snapBtn" title="Capture photo (S)">
+    <svg viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.2"/></svg>
+    <span>Capture</span>
+  </button>
+
+  <button class="ctrl" id="fsBtn" title="Full screen (F)">
+    <svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>
+    <span>Full screen</span>
+  </button>
+</div>
+
+<script>
+(function () {
+  "use strict";
+
+  const video = document.getElementById('video');
+  const stage = document.getElementById('stage');
+  const overlay = document.getElementById('overlay');
+  const placeholder = document.getElementById('placeholder');
+  const startBtn = document.getElementById('startBtn');
+  const errMsg = document.getElementById('errMsg');
+  const deviceSelect = document.getElementById('deviceSelect');
+  const statusText = document.getElementById('statusText');
+  const resText = document.getElementById('resText');
+  const liveDot = document.getElementById('liveDot');
+  const zoom = document.getElementById('zoom');
+  const zoomVal = document.getElementById('zoomVal');
+  const canvas = document.getElementById('canvas');
+  const flash = document.getElementById('flash');
+
+  const freezeBtn = document.getElementById('freezeBtn');
+  const mirrorBtn = document.getElementById('mirrorBtn');
+  const flipBtn = document.getElementById('flipBtn');
+  const rotateBtn = document.getElementById('rotateBtn');
+  const gridBtn = document.getElementById('gridBtn');
+  const snapBtn = document.getElementById('snapBtn');
+  const fsBtn = document.getElementById('fsBtn');
+
+  let currentStream = null;
+  let state = {
+    deviceId: null,
+    mirror: false,
+    flip: false,
+    rotate: 0,        // 0, 90, 180, 270
+    zoom: 1,
+    grid: false,
+    frozen: false,
+    panX: 0,
+    panY: 0
+  };
+
+  // ---- persistence (works when run from a real file/localhost, fails gracefully otherwise) ----
+  function save() {
+    try { localStorage.setItem('microViewer', JSON.stringify(state)); } catch (e) {}
+  }
+  function load() {
+    try {
+      const s = JSON.parse(localStorage.getItem('microViewer'));
+      if (s) Object.assign(state, s, { frozen: false, panX: 0, panY: 0 });
+    } catch (e) {}
+  }
+
+  // ---- transforms ----
+  function applyTransform() {
+    const sx = state.mirror ? -1 : 1;
+    const sy = state.flip ? -1 : 1;
+    video.style.transform =
+      `translate(${state.panX}px, ${state.panY}px) rotate(${state.rotate}deg) scale(${state.zoom * sx}, ${state.zoom * sy})`;
+    zoomVal.textContent = state.zoom.toFixed(1) + 'x';
+    mirrorBtn.classList.toggle('active', state.mirror);
+    flipBtn.classList.toggle('active', state.flip);
+    overlay.classList.toggle('on', state.grid);
+    gridBtn.classList.toggle('active', state.grid);
+    freezeBtn.classList.toggle('active', state.frozen);
+    video.classList.toggle('grabbing', state.zoom > 1);
+    save();
+  }
+
+  // ---- camera ----
+  async function listDevices() {
+    try {
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      const cams = devices.filter(d => d.kind === 'videoinput');
+      deviceSelect.innerHTML = '';
+      cams.forEach((c, i) => {
+        const opt = document.createElement('option');
+        opt.value = c.deviceId;
+        opt.textContent = c.label || ('Camera ' + (i + 1));
+        deviceSelect.appendChild(opt);
+      });
+      if (state.deviceId && cams.some(c => c.deviceId === state.deviceId)) {
+        deviceSelect.value = state.deviceId;
+      } else if (cams.length) {
+        state.deviceId = cams[0].deviceId;
+      }
+    } catch (e) { /* labels may be blank until permission granted */ }
+  }
+
+  async function startCamera(deviceId) {
+    stopStream();
+    const constraints = {
+      video: deviceId
+        ? { deviceId: { exact: deviceId }, width: { ideal: 1920 }, height: { ideal: 1080 } }
+        : { width: { ideal: 1920 }, height: { ideal: 1080 } },
+      audio: false
+    };
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia(constraints);
+      currentStream = stream;
+      video.srcObject = stream;
+      await video.play();
+      placeholder.style.display = 'none';
+      liveDot.classList.remove('off');
+      statusText.textContent = 'Live';
+      await listDevices();
+      const track = stream.getVideoTracks()[0];
+      const s = track.getSettings();
+      if (s.deviceId) { state.deviceId = s.deviceId; deviceSelect.value = s.deviceId; }
+      video.onloadedmetadata = updateRes;
+      updateRes();
+      save();
+    } catch (e) {
+      showError(e);
+    }
+  }
+
+  function updateRes() {
+    if (video.videoWidth) {
+      resText.textContent = video.videoWidth + ' × ' + video.videoHeight;
+    }
+  }
+
+  function stopStream() {
+    if (currentStream) {
+      currentStream.getTracks().forEach(t => t.stop());
+      currentStream = null;
+    }
+  }
+
+  function showError(e) {
+    placeholder.style.display = 'flex';
+    errMsg.style.display = 'block';
+    liveDot.classList.add('off');
+    statusText.textContent = 'No camera';
+    let msg = e && e.message ? e.message : String(e);
+    if (e && e.name === 'NotAllowedError') {
+      msg = 'Camera permission was blocked. Allow camera access for this page and try again.';
+    } else if (e && e.name === 'NotReadableError') {
+      msg = 'The camera is in use by another app. Quit QuickTime / Photo Booth and try again.';
+    } else if (location.protocol === 'file:') {
+      msg = 'Browsers block camera access on file:// pages. Serve this file over http://localhost (see the note from Claude) and reload.';
+    }
+    errMsg.textContent = msg;
+  }
+
+  // ---- capture ----
+  function capture() {
+    if (!video.videoWidth) return;
+    const w = video.videoWidth, h = video.videoHeight;
+    // account for rotation when sizing the canvas
+    const rotated = state.rotate === 90 || state.rotate === 270;
+    canvas.width = rotated ? h : w;
+    canvas.height = rotated ? w : h;
+    const ctx = canvas.getContext('2d');
+    ctx.save();
+    ctx.translate(canvas.width / 2, canvas.height / 2);
+    ctx.rotate(state.rotate * Math.PI / 180);
+    ctx.scale(state.mirror ? -1 : 1, state.flip ? -1 : 1);
+    ctx.drawImage(video, -w / 2, -h / 2, w, h);
+    ctx.restore();
+    canvas.toBlob(function (blob) {
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      const ts = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+      a.href = url; a.download = 'micro-' + ts + '.png';
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }, 'image/png');
+    flash.classList.remove('go'); void flash.offsetWidth; flash.classList.add('go');
+  }
+
+  // ---- fullscreen ----
+  function toggleFullscreen() {
+    if (!document.fullscreenElement) {
+      (document.documentElement.requestFullscreen || document.documentElement.webkitRequestFullscreen)
+        .call(document.documentElement);
+    } else {
+      (document.exitFullscreen || document.webkitExitFullscreen).call(document);
+    }
+  }
+  document.addEventListener('fullscreenchange', () => {
+    fsBtn.classList.toggle('active', !!document.fullscreenElement);
+  });
+
+  // ---- freeze ----
+  function toggleFreeze() {
+    state.frozen = !state.frozen;
+    if (state.frozen) video.pause(); else video.play();
+    applyTransform();
+  }
+
+  // ---- pan when zoomed ----
+  let dragging = false, lastX = 0, lastY = 0;
+  stage.addEventListener('pointerdown', (e) => {
+    if (state.zoom <= 1) return;
+    dragging = true; lastX = e.clientX; lastY = e.clientY;
+    stage.setPointerCapture(e.pointerId);
+  });
+  stage.addEventListener('pointermove', (e) => {
+    if (!dragging) return;
+    state.panX += e.clientX - lastX;
+    state.panY += e.clientY - lastY;
+    lastX = e.clientX; lastY = e.clientY;
+    applyTransform();
+  });
+  stage.addEventListener('pointerup', () => { dragging = false; });
+
+  // wheel to zoom
+  stage.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    let z = state.zoom - e.deltaY * 0.002;
+    z = Math.max(1, Math.min(6, z));
+    state.zoom = z;
+    if (z === 1) { state.panX = 0; state.panY = 0; }
+    zoom.value = z;
+    applyTransform();
+  }, { passive: false });
+
+  // ---- controls wiring ----
+  startBtn.addEventListener('click', () => startCamera(state.deviceId));
+  deviceSelect.addEventListener('change', () => { state.deviceId = deviceSelect.value; startCamera(state.deviceId); });
+  zoom.addEventListener('input', () => {
+    state.zoom = parseFloat(zoom.value);
+    if (state.zoom === 1) { state.panX = 0; state.panY = 0; }
+    applyTransform();
+  });
+  freezeBtn.addEventListener('click', toggleFreeze);
+  mirrorBtn.addEventListener('click', () => { state.mirror = !state.mirror; applyTransform(); });
+  flipBtn.addEventListener('click', () => { state.flip = !state.flip; applyTransform(); });
+  rotateBtn.addEventListener('click', () => { state.rotate = (state.rotate + 90) % 360; applyTransform(); });
+  gridBtn.addEventListener('click', () => { state.grid = !state.grid; applyTransform(); });
+  snapBtn.addEventListener('click', capture);
+  fsBtn.addEventListener('click', toggleFullscreen);
+
+  // keyboard shortcuts
+  document.addEventListener('keydown', (e) => {
+    if (e.target.tagName === 'SELECT') return;
+    switch (e.key.toLowerCase()) {
+      case 'f': toggleFullscreen(); break;
+      case 's': capture(); break;
+      case ' ': e.preventDefault(); toggleFreeze(); break;
+      case 'm': state.mirror = !state.mirror; applyTransform(); break;
+      case 'g': state.grid = !state.grid; applyTransform(); break;
+      case 'r': state.rotate = (state.rotate + 90) % 360; applyTransform(); break;
+      case '0': state.zoom = 1; state.panX = 0; state.panY = 0; zoom.value = 1; applyTransform(); break;
+    }
+  });
+
+  // ---- auto-hide controls ----
+  let idleTimer = null;
+  function wake() {
+    document.body.classList.remove('idle');
+    stage.classList.remove('hide-cursor');
+    clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => {
+      document.body.classList.add('idle');
+      stage.classList.add('hide-cursor');
+    }, 2800);
+  }
+  ['mousemove', 'pointerdown', 'keydown'].forEach(ev => document.addEventListener(ev, wake));
+
+  // device hotplug
+  navigator.mediaDevices.addEventListener('devicechange', () => { if (currentStream) listDevices(); });
+
+  // ---- init ----
+  load();
+  applyTransform();
+  zoom.value = state.zoom;
+  listDevices();
+  wake();
+})();
+</script>
+</body>
+</html>
